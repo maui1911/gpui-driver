@@ -259,7 +259,7 @@ pub struct ScreenshotResult {
     pub height: u32,
     pub scale: f32,
     /// How the image was captured: `"renderer"` (offscreen scene readback via the
-    /// vendored gpui_windows patch; reliable while occluded/minimized/locked) or
+    /// vendored gpui patch; reliable while occluded/minimized/locked) or
     /// `"printwindow"` (Win32 PrintWindow fallback; best effort, the window should
     /// be visible). Older servers omit the field; it defaults to `"renderer"`.
     #[serde(default = "default_screenshot_method")]

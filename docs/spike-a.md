@@ -7,6 +7,16 @@ without depending on DWM/desktop composition?
 **Answer: yes — with a one-method patch to `gpui_windows`, verified empirically on all
 three scenarios on 2026-06-10 (Windows 11 Pro 26200, zed rev `20a3f77`).**
 
+> **Update for gpui 0.3.0 (2026-12-26, Windows 11 Pro 26300).** gpui now ships the readback
+> described below as its own `render_to_image`, gated on `test-support`. The driver's
+> patch is reduced to lifting that gate, on `gpui`, `gpui_platform_windows` and
+> `gpui_renderer_d3d11`; the paths and rev in the rest of this note are historical.
+> Occluded and minimized captures were re-verified. One thing changed: gpui no longer
+> draws frames while a window is minimized, so a capture without a forced
+> `window.refresh()` + `window.draw(cx)` returns the last frame from before minimizing.
+> The driver and `examples/spike-a` force that draw. The locked session was not
+> re-tested; run `examples/spike-a` with `SPIKE_LOCK=1` to do so.
+
 ## Approach that works
 
 GPUI already has the right seam: `Window::render_to_image()` (gpui `window.rs:2237`,
@@ -59,15 +69,11 @@ fresh frame before capturing.
 
 ## Maintenance plan
 
-The vendored copy — pinned to the same rev as the gpui git dependency — is the
-permanent plan of record. The change lives as a standalone diff in
-`vendor/patches/gpui_windows-driver.patch`; `tools/update-vendor.sh` makes rev bumps
-mechanical, and the weekly canary CI surfaces upstream breakage early. The patch is
-small, additive, and mirrors the macOS test-support capability, so it would also make
-a reasonable PR to zed (`gpui_windows`: implement `PlatformWindow::render_to_image`) —
-but given zed's PR backlog, nothing here waits on or assumes that.
+See "Invariants to preserve" in [AGENTS.md](../AGENTS.md): the change lives as a
+standalone diff in `vendor/patches/render-to-image.patch`, and
+`tools/update-vendor.sh <version>` applies it to a new gpui release.
 
 For apps built without the patch, the driver falls back to Win32
 `PrintWindow(PW_RENDERFULLCONTENT)` and reports `method: "printwindow"` in the
 screenshot result; that path needs no gpui changes but offers no occluded/locked
-guarantees.
+guarantees and fails while minimized.

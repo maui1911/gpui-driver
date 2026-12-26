@@ -258,9 +258,9 @@ SKILL.md teaching the workflow, roughly:
 
 ## 9. Risks & open questions
 
-- **gpui is a moving target** (git dependency, breaking changes between releases; crates.io
-  releases lag). Mitigation: pin a rev, CI job that builds against zed `main` weekly to
-  surface breakage early.
+- **gpui is a moving target** (breaking changes between releases). Mitigation: depend on a
+  crates.io release, CI job that builds against gpui `main` weekly to surface breakage
+  early.
 - **Renderer readback may need gpui changes.** If Spike A shows the renderer isn't reachable,
   options: upstream a small `capture_frame()` hook to gpui (Zed has shown openness to
   devtools-adjacent features), or vendor a patched gpui behind a cargo `[patch]`.
@@ -274,7 +274,7 @@ SKILL.md teaching the workflow, roughly:
 
 ## 10. Licensing & repo conventions
 
-- License: Apache-2.0 (matches the vendored zed code).
+- License: Apache-2.0 (matches the vendored gpui code).
 - Repo: `gpui-driver` on GitHub. Workspace layout:
 
 ```
@@ -289,5 +289,5 @@ gpui-driver/
 ├── docs/spike-a.md, spike-b.md
 └── AGENTS.md
 ```
-- CI: Gitea Actions or GitHub Actions — fmt, clippy, test, plus the weekly zed-main canary
+- CI: Gitea Actions or GitHub Actions — fmt, clippy, test, plus the weekly gpui-main canary
   build. Trivy/Semgrep per the usual security-scanning setup.

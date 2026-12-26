@@ -295,7 +295,7 @@ fn render(cli: &Cli, json_mode: bool, result: serde_json::Value) -> Result<i32, 
             eprintln!(
                 "warning: captured via the PrintWindow fallback — the image may be stale or \
                  black while the window is occluded, minimized, or the session is locked. \
-                 Apply the vendored gpui_windows patch for reliable capture (see README)."
+                 Apply the driver's gpui patch for reliable capture (see README)."
             );
         }
         if json_mode {

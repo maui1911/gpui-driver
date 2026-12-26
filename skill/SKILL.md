@@ -12,7 +12,8 @@ server. All interaction goes through stable element ids; screenshots are your ey
 
 - The app must be built with its `driver` feature (which calls `gpui_driver::init`).
 - The `gpui-driver` CLI must be on PATH (or use the path to the built binary).
-- The app must be running. Window focus is NOT required; minimized/occluded/locked all work.
+- The app must be running. Window focus is NOT required; occluded and minimized work.
+  A locked session worked on the previous gpui and is not re-tested on gpui 0.3.
 
 ## The core loop
 
@@ -28,9 +29,10 @@ server. All interaction goes through stable element ids; screenshots are your ey
 5. **Verify with your eyes:** `gpui-driver screenshot -o shot.png`, then *look at the
    image* and judge the result. The screenshot is the assertion. Check the reported
    capture `method`: `renderer` is always trustworthy; `printwindow` (fallback for
-   apps built without the gpui_windows patch — a stderr warning appears) is only
+   apps built without the driver's gpui patch — a stderr warning appears) is only
    trustworthy while the window is visible on screen. With `printwindow`, do not
-   treat screenshots taken while occluded/minimized/locked as evidence.
+   treat screenshots taken while occluded/locked as evidence; while minimized it
+   fails with `unsupported` (exit 5).
 6. Repeat from 2 — re-fetch the tree after every state change; don't click blind.
 
 ## Commands
@@ -60,7 +62,7 @@ stdout is piped — you get machine output for free).
 |---|---|---|
 | 0 | ok | continue |
 | 2 | element/window not found, or element occluded | re-fetch the tree; see below |
-| 3 | timeout (`wait-idle`) | UI kept animating; screenshot anyway and look |
+| 3 | timeout (`wait-idle`) | something keeps animating; see below |
 | 4 | no instrumented app found | start the app / check the `driver` feature / disambiguate with `--app` |
 | 5 | protocol or auth error | stale discovery state: restart the app; check versions with `info` |
 
@@ -74,6 +76,11 @@ stdout is piped — you get machine output for free).
   element (modal, menu). That is real information about the UI state — handle the
   overlay first (it's in the tree).
 - **Tree doesn't match expectations:** never act on a stale mental model; re-fetch.
+- **`wait-idle` always times out (exit 3):** it watches the pixels of the whole window, so
+  one endless animation (spinner, speaking indicator) keeps it from ever finishing. That
+  is not a failure of your action. Skip `wait-idle` in that state: poll `query` until the
+  element you expect shows up, then take the screenshot. Use a short `--timeout` if you
+  do call it.
 - **`type` has no effect:** focus the target first (`focus <id>`), then type.
 
 ## Anti-patterns

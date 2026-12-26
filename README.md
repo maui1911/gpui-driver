@@ -5,8 +5,9 @@ Agent-driven runtime automation for [GPUI](https://www.gpui.rs/) applications.
 A small in-process server crate plus a CLI that lets a coding agent (e.g. Claude Code)
 inspect a running GPUI app, click through it, and visually verify the result via
 screenshots — **without requiring window focus, and even when the desktop session is
-locked**. Verified empirically: screenshots stay fresh while the window is fully
-occluded, minimized, or the Windows session is locked (see [docs/spike-a.md](docs/spike-a.md)).
+locked**. On gpui 0.3.0, screenshots are verified to stay fresh while the window is fully
+occluded or minimized; the locked session was verified on the previous gpui only (see
+[docs/spike-a.md](docs/spike-a.md)).
 
 ```
 ┌─────────────────────────────┐         ┌──────────────────┐
@@ -44,13 +45,22 @@ $ cargo install --git https://github.com/maui1911/gpui-driver gpui-driver-cli
 
 ## Integrating your app
 
+The driver targets **gpui 0.3.0 from crates.io**. In the app's `Cargo.toml`:
+
 ```toml
-# Cargo.toml
 [dependencies]
-gpui-driver = { git = "https://github.com/maui1911/gpui-driver", optional = true }
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+gpui-driver = { git = "https://github.com/maui1911/gpui-driver", branch = "gpui-0.3", optional = true }
 
 [features]
 driver = ["dep:gpui-driver"]
+
+# In the workspace root. For screenshots while occluded, minimized or locked:
+[patch.crates-io]
+gpui = { git = "https://github.com/maui1911/gpui-driver", branch = "gpui-0.3" }
+gpui_platform_windows = { git = "https://github.com/maui1911/gpui-driver", branch = "gpui-0.3" }
+gpui_renderer_d3d11 = { git = "https://github.com/maui1911/gpui-driver", branch = "gpui-0.3" }
 ```
 
 ```rust
@@ -76,28 +86,28 @@ div()
     .driver_text("Save")               // optional text reported in `tree`
 ```
 
-For **reliable** screenshots on Windows (fresh frames while occluded, minimized, or
-session-locked), add the vendored `gpui_windows` patch to your workspace root:
+### The `[patch.crates-io]` section
 
-```toml
-[patch."https://github.com/zed-industries/zed"]
-gpui_windows = { git = "https://github.com/maui1911/gpui-driver" }
-```
+gpui 0.3.0 can render a window offscreen on Windows by itself, but
+`Window::render_to_image` only exists with gpui's `test-support` feature. The patched
+crates in [`vendor/`](vendor/) are the published 0.3.0 sources with that gate removed
+and nothing else changed ([the diff](vendor/patches/render-to-image.patch)). All three
+lines are needed together, and they apply to every build of the app, with or without
+the `driver` feature.
 
-This is the supported, permanent setup — not a stopgap. The patch is two additive
-methods (`render_to_image`, `get_title`), it lives as a standalone diff in
-[`vendor/patches/`](vendor/patches/), and rev bumps are mechanical via
-[`tools/update-vendor.sh`](tools/update-vendor.sh). Upstreaming to zed would make it
-unnecessary, but nothing here depends on that happening.
+Two alternatives, both of which build and run without the `[patch.crates-io]` section:
 
-Without the patch the driver still works: `screenshot` falls back to Win32
-`PrintWindow` and reports which path produced the image (see
-[Screenshot methods](#screenshot-methods)).
+- **Enable `test-support`:**
+  `gpui_platform = { version = "0.3.0", features = ["test-support"] }` gives the same
+  `renderer` screenshots. It compiles gpui's test code into the app and pulls in extra
+  dependencies; gpui documents the feature as not changing how an application behaves.
+- **Do nothing:** `screenshot` falls back to Win32 `PrintWindow` and reports which path
+  produced the image (see [Screenshot methods](#screenshot-methods)). `wait-idle` then
+  cannot see pixels either (see [`wait-idle` and animations](#wait-idle-and-animations)).
 
 > **⚠️ Never enable the `driver` feature in release builds.** The server accepts
 > JSON-RPC on localhost, authenticated only by a token in the user's temp directory.
-> It is a debugging/testing tool. Note that the `gpui_windows` patch also enables
-> gpui's `test-support` feature for the whole build graph.
+> It is a debugging/testing tool.
 
 ## Driving an app
 
@@ -117,7 +127,7 @@ clicked increment_button at center of [24,72 104x42]
 
 $ gpui-driver wait-idle && gpui-driver screenshot -o shot.png
 idle after 197 ms
-wrote shot.png (640x420, scale 1)
+wrote shot.png (640x420, scale 1, method renderer)
 ```
 
 Everything addressable has an id; clicks resolve to the element's current center
@@ -141,13 +151,14 @@ An agent skill teaching the workflow ships in [`skill/SKILL.md`](skill/SKILL.md)
 | `crates/gpui-driver-cli` | The `gpui-driver` binary (no gpui dependency, fast build) |
 | `examples/demo-app` | Instrumented example app / e2e target |
 | `examples/spike-a` | Occluded/locked screenshot verification harness |
-| `vendor/gpui_windows` | Pinned vendored copy with the screenshot + `get_title` patch |
+| `vendor/` | Published gpui crates with `render_to_image` ungated |
 
-gpui is a git dependency pinned to zed rev `20a3f7705f18a9913571d4fcdee687b76abdb213`.
-The host app and gpui-driver must use the *same* gpui build; a weekly CI canary builds
-against zed `main` to surface breakage early. To bump the pinned rev, run
-`tools/update-vendor.sh <new-rev>` — it refetches upstream `gpui_windows`, re-applies
-the driver patch, and updates both manifests.
+gpui comes from crates.io. The host app and gpui-driver must resolve to the *same* gpui
+version; a weekly CI canary builds against the `main` branch of
+[zed-industries/gpui](https://github.com/zed-industries/gpui) to surface breakage early.
+To move to a new release, run `tools/update-vendor.sh <version>`: it downloads the
+published crates, checks their checksums, re-applies the patch, and updates the
+workspace manifest.
 
 ## Screenshot methods
 
@@ -156,14 +167,36 @@ captured — agents should treat the two very differently:
 
 | `method` | requires | occluded | minimized | session locked |
 |---|---|---|---|---|
-| `renderer` | the `[patch]` line above | ✅ fresh | ✅ fresh | ✅ fresh (verified) |
-| `printwindow` | nothing (stock gpui) | ⚠️ best effort | ⚠️ may be stale/black | ⚠️ may be stale/black |
+| `renderer` | the patch above, or `test-support` | ✅ fresh | ✅ fresh | not re-tested on 0.3.0 (fresh on the previous gpui) |
+| `printwindow` | nothing (stock gpui) | ⚠️ best effort | ❌ fails with `unsupported` | ⚠️ may be stale/black |
 
 `renderer` reads pixels straight back from the DirectX renderer without presenting, so
 the screen state is irrelevant. `printwindow` asks the window to paint itself into a
 memory DC (`PrintWindow` + `PW_RENDERFULLCONTENT`); it is a fine fallback while the
 window is visible, but its output is not trustworthy evidence once the window isn't.
 The CLI prints a warning on stderr whenever the fallback was used.
+
+gpui 0.3.0 stops drawing frames while a window is minimized. The driver forces a draw
+before every capture, `tree` and `click`, so results stay current anyway; code that
+calls `render_to_image` directly has to do the same.
+
+## `wait-idle` and animations
+
+`wait-idle` redraws the window every 15 to 50 ms, hashes the pixels, and returns once
+the hash has not changed for `--quiet` (default 150 ms). It looks at the whole window
+and has no way to ignore a region, so:
+
+- While anything animates continuously, such as a pulsing speaking indicator, it runs
+  into `--timeout` (default 5000 ms) and exits with code 3. Minimizing does not help.
+  The other commands keep working: `click`, `query` and `screenshot` do not wait.
+- Something that changes less often than `--quiet`, such as a 600 ms blink, still
+  counts as idle between two changes. "Idle" then only means "quiet just now".
+- With gpui's `cx.set_reduce_motion(true)`, animations made with `with_animation`
+  render one static frame and `wait-idle` returns normally. An app can set that in its
+  test setup.
+- On stock gpui (`printwindow`) there are no pixels to hash. It compares the ids,
+  bounds and texts of the annotated elements instead, and returns while a purely visual
+  animation is still running.
 
 ## Protocol
 
@@ -178,11 +211,11 @@ shapes, and [gpui-driver-DESIGN.md](gpui-driver-DESIGN.md) for the design ration
 
 | Platform | tree/click/input | screenshot |
 |---|---|---|
-| Windows | ✅ | ✅ patched: `renderer` (occluded/minimized/locked) · unpatched: `printwindow` fallback |
+| Windows | ✅ | ✅ patched: `renderer` (occluded/minimized) · unpatched: `printwindow` fallback |
 | macOS | ✅ (untested) | possible upstream (`test-support` Metal path), untested |
 | Linux | ✅ (untested) | ❌ `unsupported` (v0) |
 
 ## License
 
-Apache-2.0 (matching the vendored `gpui_windows` code from zed, which is also
+Apache-2.0 (matching the vendored gpui crates, which are also
 Apache-2.0).

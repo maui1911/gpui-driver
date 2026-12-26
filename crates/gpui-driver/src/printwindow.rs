@@ -1,7 +1,7 @@
 //! Best-effort window capture via Win32 `PrintWindow`.
 //!
-//! Used when the gpui platform backend lacks `render_to_image` — i.e. the app was
-//! built against stock `gpui_windows` without the vendored patch. Unlike the renderer
+//! Used when gpui lacks `render_to_image`, i.e. the app was built against stock gpui
+//! without the `vendor/` patch or `test-support`. Unlike the renderer
 //! readback this asks the window to paint itself into a memory DC; it needs no gpui
 //! modifications, but fidelity while occluded, minimized or session-locked is not
 //! guaranteed (the image may be stale or black). Callers surface this distinction via
