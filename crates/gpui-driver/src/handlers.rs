@@ -409,7 +409,6 @@ fn keystroke_for_char(ch: char) -> String {
         ' ' => "space".to_string(),
         '\n' => "enter".to_string(),
         '\t' => "tab".to_string(),
-        '-' => "minus".to_string(),
         other => other.to_string(),
     }
 }
@@ -625,6 +624,24 @@ async fn handle_wait_idle(cx: &mut AsyncApp, p: proto::WaitIdleParams) -> Handle
         if hash != last_hash {
             last_hash = hash;
             stable_since = Instant::now();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_characters_round_trip_through_keystroke_parsing() {
+        for (ch, expected) in [('a', "a"), ('A', "A"), ('-', "-"), (' ', " "), ('!', "!")] {
+            let keystroke = gpui::Keystroke::parse_with_os(
+                &keystroke_for_char(ch),
+                gpui::OperatingSystem::Windows,
+            )
+            .unwrap()
+            .with_simulated_ime();
+            assert_eq!(keystroke.key_char.as_deref(), Some(expected), "{ch:?}");
         }
     }
 }
