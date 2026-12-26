@@ -83,25 +83,25 @@ fn main() {
             origin: point(px(200.0), px(200.0)),
             size: size(px(500.0), px(300.0)),
         };
-        let target = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(target_bounds)),
-                    ..Default::default()
-                },
-                |_, cx| {
-                    cx.new(|_| Ticker {
-                        started: Instant::now(),
-                        ticks: 0,
-                    })
-                },
-            )
-            .expect("open target window");
+        let target = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(target_bounds)),
+                ..Default::default()
+            },
+            |_, cx| {
+                cx.new(|_| Ticker {
+                    started: Instant::now(),
+                    ticks: 0,
+                })
+            },
+        );
         cx.activate(true);
 
-        // Tick the counter at 10 Hz so every capture shows fresh content.
-        cx.spawn({
-            async move |cx| {
+        cx.spawn(async move |cx| {
+            let target = target.await.expect("open target window");
+
+            // Tick the counter at 10 Hz so every capture shows fresh content.
+            cx.spawn(async move |cx| {
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(100))
@@ -114,12 +114,10 @@ fn main() {
                         return; // window closed
                     }
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
 
-        // Scenario timeline + capture loop, 1 capture/second.
-        cx.spawn(async move |cx| {
+            // Scenario timeline + capture loop, 1 capture/second.
             let started = Instant::now();
             let total = if lock_mode { 35 } else { 18 };
             let mut occluder = None;
@@ -133,16 +131,19 @@ fn main() {
                 if !lock_mode {
                     if elapsed.as_secs() == 5 && occluder.is_none() {
                         occluder = cx
-                            .open_window(
-                                WindowOptions {
-                                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                                        origin: point(px(150.0), px(150.0)),
-                                        size: size(px(700.0), px(500.0)),
-                                    })),
-                                    ..Default::default()
-                                },
-                                |_, cx| cx.new(|_| Occluder),
-                            )
+                            .update(|cx| {
+                                cx.open_window(
+                                    WindowOptions {
+                                        window_bounds: Some(WindowBounds::Windowed(Bounds {
+                                            origin: point(px(150.0), px(150.0)),
+                                            size: size(px(700.0), px(500.0)),
+                                        })),
+                                        ..Default::default()
+                                    },
+                                    |_, cx| cx.new(|_| Occluder),
+                                )
+                            })
+                            .await
                             .ok();
                         println!("[spike] opened occluder window");
                     }

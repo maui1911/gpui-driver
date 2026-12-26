@@ -1,0 +1,107 @@
+diff --git a/gpui/src/platform.rs b/gpui/src/platform.rs
+index 5607135..7191ad0 100644
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -53,7 +53,7 @@ use futures::channel::oneshot;
+ use gpui_scheduler::Instant;
+ pub use gpui_scheduler::RunnableMeta;
+ use gpui_util::collections::FxHashMap;
+-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
++// gpui-driver patch: not gated on `test-support`.
+ use image::RgbaImage;
+ use image::codecs::{gif::GifDecoder, webp::WebPDecoder};
+ use image::{DynamicImage, Frame, Rgba};
+@@ -1548,7 +1548,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     /// Renders the given scene to a texture and returns the pixel data as an RGBA image.
+     /// This does not present the frame to screen - useful for visual testing where we want
+     /// to capture what would be rendered without displaying it or requiring the window to be visible.
+-    #[cfg(any(test, feature = "test-support"))]
++    // gpui-driver patch: not gated on `test-support`.
+     fn render_to_image(&self, _scene: &Scene) -> Result<RgbaImage> {
+         anyhow::bail!("render_to_image not implemented for this platform")
+     }
+diff --git a/gpui/src/window.rs b/gpui/src/window.rs
+index 1e993e6..80c4e32 100644
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -3550,7 +3550,7 @@ impl Window {
+     /// Renders the current frame's scene to a texture and returns the pixel data as an RGBA image.
+     /// This does not present the frame to screen - useful for visual testing where we want
+     /// to capture what would be rendered without displaying it or requiring the window to be visible.
+-    #[cfg(any(test, feature = "test-support"))]
++    // gpui-driver patch: not gated on `test-support`.
+     pub fn render_to_image(&self) -> anyhow::Result<image::RgbaImage> {
+         self.platform_window
+             .render_to_image(&self.rendered_frame.scene)
+diff --git a/gpui_platform_windows/src/graphics.rs b/gpui_platform_windows/src/graphics.rs
+index 8051572..019c342 100644
+--- a/gpui_platform_windows/src/graphics.rs
++++ b/gpui_platform_windows/src/graphics.rs
+@@ -61,7 +61,7 @@ mod unavailable {
+             match *self {}
+         }
+ 
+-        #[cfg(feature = "test-support")]
++        // gpui-driver patch: not gated on `test-support`.
+         pub(crate) fn render_to_image(
+             &mut self,
+             _scene: &Scene,
+diff --git a/gpui_platform_windows/src/window.rs b/gpui_platform_windows/src/window.rs
+index 24677fa..871cc4d 100644
+--- a/gpui_platform_windows/src/window.rs
++++ b/gpui_platform_windows/src/window.rs
+@@ -1069,7 +1069,7 @@ impl PlatformWindow for WindowsWindow {
+             .log_err();
+     }
+ 
+-    #[cfg(feature = "test-support")]
++    // gpui-driver patch: not gated on `test-support`.
+     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
+         self.state
+             .renderer
+diff --git a/gpui_renderer_d3d11/Cargo.toml b/gpui_renderer_d3d11/Cargo.toml
+index 6fe5ff7..478378b 100644
+--- a/gpui_renderer_d3d11/Cargo.toml
++++ b/gpui_renderer_d3d11/Cargo.toml
+@@ -27,10 +27,7 @@ repository = "https://github.com/zed-industries/gpui"
+ resolver = "2"
+ 
+ [features]
+-test-support = [
+-    "gpui/test-support",
+-    "dep:image",
+-]
++test-support = ["gpui/test-support"]
+ 
+ [lib]
+ name = "gpui_renderer_d3d11"
+@@ -71,7 +68,6 @@ features = [
+     "tiff",
+     "webp",
+ ]
+-optional = true
+ default-features = false
+ 
+ [target.'cfg(target_os = "windows")'.dependencies.itertools]
+diff --git a/gpui_renderer_d3d11/src/directx_renderer.rs b/gpui_renderer_d3d11/src/directx_renderer.rs
+index 56c05c8..4d2a3b3 100644
+--- a/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -14,7 +14,7 @@ use gpui::{
+     Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
+ };
+ use gpui_util::ResultExt;
+-#[cfg(feature = "test-support")]
++// gpui-driver patch: not gated on `test-support`.
+ use windows::Win32::Graphics::Direct3D11::{
+     D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_STAGING,
+ };
+@@ -514,7 +514,7 @@ impl D3D11Renderer {
+     /// goes through MetalRenderer; this is the Windows analogue). Draws into
+     /// the existing render target, copies it into a `D3D11_USAGE_STAGING`
+     /// texture, maps it, and converts BGRA to RGBA.
+-    #[cfg(feature = "test-support")]
++    // gpui-driver patch: not gated on `test-support`.
+     pub fn render_to_image(
+         &mut self,
+         scene: &Scene,

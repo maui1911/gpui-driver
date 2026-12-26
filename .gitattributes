@@ -1,0 +1,3 @@
+# Vendored sources and the patch must stay byte-identical on every platform.
+vendor/** -text
+*.sh text eol=lf

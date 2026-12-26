@@ -7,6 +7,8 @@ members = [
     "examples/demo-app",
     "examples/spike-a",
 ]
+# Patched copies of published crates, not ours to lint or test.
+exclude = ["vendor"]
 default-members = [
     "crates/gpui-driver-protocol",
     "crates/gpui-driver-cli",
@@ -21,8 +23,8 @@ repository = "https://github.com/maui1911/gpui-driver"
 [workspace.dependencies]
 gpui-driver-protocol = { path = "crates/gpui-driver-protocol" }
 gpui-driver = { path = "crates/gpui-driver" }
-gpui = { git = "https://github.com/zed-industries/zed", rev = "20a3f7705f18a9913571d4fcdee687b76abdb213", features = ["test-support"] }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "20a3f7705f18a9913571d4fcdee687b76abdb213" }
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
@@ -38,8 +40,10 @@ image = "0.25.1"
 [profile.dev]
 debug = "line-tables-only"
 
-# Swap in our vendored gpui_windows (adds PlatformWindow::render_to_image readback,
-# needed for screenshots of occluded/locked windows — see docs/spike-a.md).
-# Host apps using gpui-driver on Windows need this same patch in their workspace root.
-[patch."https://github.com/zed-industries/zed"]
-gpui_windows = { path = "vendor/gpui_windows" }
+# Published gpui 0.3.0 can render a window offscreen, but only with its `test-support`
+# feature. These copies lift that gate (vendor/patches/render-to-image.patch). Host apps
+# need the same section in their workspace root; see README.md.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }

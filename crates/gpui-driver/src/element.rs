@@ -124,14 +124,6 @@ impl<E: IntoElement + 'static> Element for DriverNode<E> {
     }
 }
 
-impl<E: IntoElement + 'static> IntoElement for DriverNode<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 pub(crate) fn convert_bounds(bounds: Bounds<Pixels>) -> gpui_driver_protocol::Bounds {
     gpui_driver_protocol::Bounds {
         x: f32::from(bounds.origin.x),

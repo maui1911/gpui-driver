@@ -83,7 +83,7 @@ fn handle_windows(cx: &mut AsyncApp) -> HandlerResult {
     for handle in handles {
         let info = handle.update(cx, |_, window, _| proto::WindowInfo {
             window_id: handle.window_id().as_u64(),
-            title: window.window_title(),
+            title: window_title(window),
             bounds: convert_bounds(window.bounds()),
             active: window.is_window_active(),
         });
@@ -92,6 +92,47 @@ fn handle_windows(cx: &mut AsyncApp) -> HandlerResult {
         }
     }
     Ok(json!(proto::WindowsResult { windows }))
+}
+
+/// gpui's Windows backend does not implement `PlatformWindow::get_title` (its default
+/// returns an empty string), so the title is read from the HWND there. Agents use titles
+/// to tell windows apart.
+#[cfg(target_os = "windows")]
+fn window_title(window: &Window) -> String {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextLengthW, GetWindowTextW};
+
+    let Ok(hwnd) = window_hwnd(window) else {
+        return window.window_title();
+    };
+    let hwnd = HWND(hwnd as *mut _);
+    // SAFETY: the handle belongs to a live window on this (the main) thread, and the
+    // buffer outlives the call.
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd).max(0) as usize;
+        let mut buffer = vec![0u16; len + 1];
+        let read = GetWindowTextW(hwnd, &mut buffer).max(0) as usize;
+        String::from_utf16_lossy(&buffer[..read])
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn window_title(window: &Window) -> String {
+    window.window_title()
+}
+
+/// The window's HWND, reachable through gpui's public `HasWindowHandle` impl.
+#[cfg(target_os = "windows")]
+fn window_hwnd(window: &Window) -> anyhow::Result<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    // Fully qualified: gpui's inherent `Window::window_handle` (returning its own
+    // AnyWindowHandle) shadows the raw-window-handle trait method.
+    let handle = HasWindowHandle::window_handle(window)
+        .map_err(|e| anyhow::anyhow!("window_handle: {e}"))?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(handle) => Ok(handle.hwnd.get()),
+        other => anyhow::bail!("unexpected window handle kind: {other:?}"),
+    }
 }
 
 fn handle_tree(cx: &mut AsyncApp, p: proto::TreeParams) -> HandlerResult {
@@ -135,7 +176,7 @@ pub(crate) fn collect_fresh(
             let window_id = window.window_handle().window_id().as_u64();
             registry::global().begin_collect(window_id);
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             let records = registry::global().end_collect(window_id);
             let size = window.viewport_size();
             let viewport = proto::Bounds {
@@ -270,10 +311,22 @@ fn handle_click(cx: &mut AsyncApp, p: proto::ClickParams) -> HandlerResult {
     }))
 }
 
+/// Lets the driver compile against any gpui 0.3 build. gpui only has an inherent
+/// `Window::render_to_image` when the `vendor/` patch is applied or its `test-support`
+/// feature is on. Inherent methods win over trait methods, so the real one is used
+/// whenever it exists; otherwise calls land here and `capture_image` falls back.
+#[allow(dead_code, reason = "shadowed when gpui has the inherent method")]
+trait RenderToImageFallback {
+    fn render_to_image(&self) -> anyhow::Result<image::RgbaImage> {
+        anyhow::bail!("render_to_image not implemented in this gpui build")
+    }
+}
+
+impl RenderToImageFallback for Window {}
+
 /// Forces a fresh draw and captures the rendered scene, reporting how: `"renderer"`
-/// (offscreen readback via the vendored gpui_windows patch; reliable while occluded,
-/// minimized or locked) or `"printwindow"` (Win32 best-effort fallback on stock
-/// gpui_windows). Fails with `unsupported` only when neither path is available
+/// (gpui's offscreen readback; reliable while occluded, minimized or locked) or
+/// `"printwindow"` (Win32 best-effort fallback on stock gpui). Fails with `unsupported` only when neither path is available
 /// (see docs/spike-a.md).
 ///
 /// `GPUI_DRIVER_FORCE_PRINTWINDOW=1` skips the renderer path, so the fallback can be
@@ -283,7 +336,7 @@ fn capture_image(
     cx: &mut gpui::App,
 ) -> Result<(image::RgbaImage, &'static str), (ErrorKind, String)> {
     window.refresh();
-    window.draw(cx).clear();
+    window.draw(cx).clear(cx);
 
     let forced = std::env::var("GPUI_DRIVER_FORCE_PRINTWINDOW").is_ok_and(|v| v == "1");
     let renderer_err = if forced {
@@ -313,19 +366,10 @@ fn capture_image(
     }
 }
 
-/// Best-effort capture without the vendored patch, via the window's HWND (reachable
-/// through gpui's public `HasWindowHandle` impl).
+/// Best-effort capture for gpui builds without `render_to_image`.
 #[cfg(target_os = "windows")]
 fn capture_printwindow(window: &Window) -> anyhow::Result<image::RgbaImage> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    // Fully qualified: gpui's inherent `Window::window_handle` (returning its own
-    // AnyWindowHandle) shadows the raw-window-handle trait method.
-    let handle = HasWindowHandle::window_handle(window)
-        .map_err(|e| anyhow::anyhow!("window_handle: {e}"))?;
-    match handle.as_raw() {
-        RawWindowHandle::Win32(handle) => crate::printwindow::capture_hwnd(handle.hwnd.get()),
-        other => anyhow::bail!("unexpected window handle kind: {other:?}"),
-    }
+    crate::printwindow::capture_hwnd(window_hwnd(window)?)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -374,10 +418,11 @@ fn handle_type_text(cx: &mut AsyncApp, p: proto::TypeTextParams) -> HandlerResul
     let handle = resolve_window(cx, p.window_id)?;
     handle
         .update(cx, |_, window, cx| {
+            let os = cx.platform_info().os;
             for ch in p.text.chars() {
                 // Mirrors gpui's TestAppContext::simulate_input: parse each character
                 // as a keystroke; dispatch_keystroke simulates IME so key_char is set.
-                match gpui::Keystroke::parse(&keystroke_for_char(ch)) {
+                match gpui::Keystroke::parse_with_os(&keystroke_for_char(ch), os) {
                     Ok(keystroke) => {
                         window.dispatch_keystroke(keystroke, cx);
                     }
@@ -392,7 +437,8 @@ fn handle_type_text(cx: &mut AsyncApp, p: proto::TypeTextParams) -> HandlerResul
 }
 
 fn handle_key(cx: &mut AsyncApp, p: proto::KeyParams) -> HandlerResult {
-    let keystroke = gpui::Keystroke::parse(&p.combo).map_err(|_| {
+    let os = cx.update(|cx| cx.platform_info().os);
+    let keystroke = gpui::Keystroke::parse_with_os(&p.combo, os).map_err(|_| {
         (
             ErrorKind::Internal,
             format!("invalid keystroke combo: {:?}", p.combo),
@@ -429,7 +475,7 @@ fn handle_scroll(cx: &mut AsyncApp, p: proto::ScrollParams) -> HandlerResult {
                 cx,
             );
             window.dispatch_event(
-                PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                PlatformInput::Scroll(gpui::ScrollEvent {
                     position,
                     delta: gpui::ScrollDelta::Pixels(gpui::point(
                         gpui::px(p.delta_x),
@@ -437,6 +483,7 @@ fn handle_scroll(cx: &mut AsyncApp, p: proto::ScrollParams) -> HandlerResult {
                     )),
                     modifiers: Modifiers::default(),
                     touch_phase: gpui::TouchPhase::Moved,
+                    source: gpui::ScrollSource::Pointer,
                 }),
                 cx,
             );
@@ -522,7 +569,7 @@ fn sample_window_state(
     let pixel_hash = handle
         .update(cx, |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             window.render_to_image().ok().map(|img| fnv1a(img.as_raw()))
         })
         .map_err(internal)?;

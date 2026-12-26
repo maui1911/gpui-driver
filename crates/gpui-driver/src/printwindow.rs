@@ -85,7 +85,7 @@ unsafe fn capture_with_dc(
         let _ = DeleteObject(hbitmap.into());
 
         let mut bgra = pixels.ok_or_else(|| anyhow!("PrintWindow returned FALSE"))?;
-        for px in bgra.chunks_exact_mut(4) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             px.swap(0, 2); // BGRA -> RGBA
             px[3] = 0xff; // PrintWindow leaves alpha undefined
         }
