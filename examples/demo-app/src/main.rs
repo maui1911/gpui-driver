@@ -19,7 +19,7 @@ trait DriverExtStub: Sized {
     fn driver_id(self, _id: &'static str) -> Self {
         self
     }
-    fn driver_text(self, _text: String) -> Self {
+    fn driver_text(self, _text: impl Into<String>) -> Self {
         self
     }
 }

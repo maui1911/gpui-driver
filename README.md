@@ -54,13 +54,8 @@ gpui_platform = "0.3.0"
 gpui-driver = { git = "https://github.com/maui1911/gpui-driver", branch = "gpui-0.3", optional = true }
 
 [features]
-driver = ["dep:gpui-driver"]
-
-# In the workspace root. For screenshots while occluded, minimized or locked:
-[patch.crates-io]
-gpui = { git = "https://github.com/maui1911/gpui-driver", branch = "gpui-0.3" }
-gpui_platform_windows = { git = "https://github.com/maui1911/gpui-driver", branch = "gpui-0.3" }
-gpui_renderer_d3d11 = { git = "https://github.com/maui1911/gpui-driver", branch = "gpui-0.3" }
+# test-support gives screenshots while occluded or minimized:
+driver = ["dep:gpui-driver", "gpui_platform/test-support"]
 ```
 
 ```rust
@@ -86,22 +81,29 @@ div()
     .driver_text("Save")               // optional text reported in `tree`
 ```
 
-### The `[patch.crates-io]` section
+### Why `gpui_platform/test-support`
 
 gpui 0.3.0 can render a window offscreen on Windows by itself, but
-`Window::render_to_image` only exists with gpui's `test-support` feature. The patched
-crates in [`vendor/`](vendor/) are the published 0.3.0 sources with that gate removed
-and nothing else changed ([the diff](vendor/patches/render-to-image.patch)). All three
-lines are needed together, and they apply to every build of the app, with or without
-the `driver` feature.
+`Window::render_to_image` only exists with gpui's `test-support` feature. Tying that
+feature to `driver` means builds without the driver use stock gpui. It adds extra
+dependencies to driver builds; gpui documents it as not changing how an application
+behaves.
 
-Two alternatives, both of which build and run without the `[patch.crates-io]` section:
+Two alternatives:
 
-- **Enable `test-support`:**
-  `gpui_platform = { version = "0.3.0", features = ["test-support"] }` gives the same
-  `renderer` screenshots. It compiles gpui's test code into the app and pulls in extra
-  dependencies; gpui documents the feature as not changing how an application behaves.
-- **Do nothing:** `screenshot` falls back to Win32 `PrintWindow` and reports which path
+- **Patch gpui:** the crates in [`vendor/`](vendor/) are the published 0.3.0 sources
+  with only that gate removed ([the diff](vendor/patches/render-to-image.patch)). This
+  avoids `test-support`, but applies to every build of the app, with or without the
+  `driver` feature. Add all three lines to the workspace root:
+
+  ```toml
+  [patch.crates-io]
+  gpui = { git = "https://github.com/maui1911/gpui-driver", branch = "gpui-0.3" }
+  gpui_platform_windows = { git = "https://github.com/maui1911/gpui-driver", branch = "gpui-0.3" }
+  gpui_renderer_d3d11 = { git = "https://github.com/maui1911/gpui-driver", branch = "gpui-0.3" }
+  ```
+
+- **Do neither:** `screenshot` falls back to Win32 `PrintWindow` and reports which path
   produced the image (see [Screenshot methods](#screenshot-methods)). `wait-idle` then
   cannot see pixels either (see [`wait-idle` and animations](#wait-idle-and-animations)).
 
