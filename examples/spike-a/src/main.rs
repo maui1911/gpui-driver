@@ -166,7 +166,13 @@ fn main() {
                 }
 
                 // Capture.
-                let result = target.update(cx, |_, window, _| window.render_to_image());
+                // gpui draws no frames while minimized, so force one like the driver does.
+                // Through the untyped handle, because drawing renders (and so borrows) the view.
+                let result = gpui::AnyWindowHandle::from(target).update(cx, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    window.render_to_image()
+                });
                 match result {
                     Ok(Ok(img)) => {
                         let path = format!("tmp-shots/shot_{tick:02}_{name}.png");
