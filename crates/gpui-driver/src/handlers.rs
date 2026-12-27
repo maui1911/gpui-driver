@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{
-    AnyWindowHandle, AsyncApp, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, Window,
+    AnyWindowHandle, AsyncApp, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PlatformInput, Window,
 };
 use gpui_driver_protocol as proto;
 use gpui_driver_protocol::{ErrorKind, RpcRequest, RpcResponse};
@@ -15,6 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::element::convert_bounds;
+use crate::held::{Held, Input, time_limit};
 use crate::registry;
 use crate::server::Job;
 
@@ -27,30 +28,40 @@ type HandlerResult = Result<serde_json::Value, (ErrorKind, String)>;
 
 pub(crate) fn spawn(cx: &mut gpui::App, meta: DriverMeta, mut rx: mpsc::UnboundedReceiver<Job>) {
     cx.spawn(async move |cx| {
+        let held = Held::default();
         while let Some((req, reply)) = rx.next().await {
-            let response = dispatch(&meta, cx, req).await;
+            let response = dispatch(&meta, &held, cx, req).await;
             let _ = reply.send(response);
         }
     })
     .detach();
 }
 
-async fn dispatch(meta: &DriverMeta, cx: &mut AsyncApp, req: RpcRequest) -> RpcResponse {
+async fn dispatch(
+    meta: &DriverMeta,
+    held: &Held,
+    cx: &mut AsyncApp,
+    req: RpcRequest,
+) -> RpcResponse {
     let id = req.id;
     let result = match req.method.as_str() {
         "info" => handle_info(meta),
         "windows" => handle_windows(cx),
         "tree" => params(req.params).and_then(|p| handle_tree(cx, p)),
-        "click" => params(req.params).and_then(|p| handle_click(cx, p)),
+        "click" => params(req.params).and_then(|p| handle_click(held, cx, p)),
+        "mouse_down" => params(req.params).and_then(|p| handle_mouse_down(held, cx, p)),
+        "mouse_up" => params(req.params).and_then(|p| handle_mouse_up(held, cx, p)),
         "screenshot" => params(req.params).and_then(|p| handle_screenshot(cx, p)),
         "wait_idle" => match params(req.params) {
             Ok(p) => handle_wait_idle(cx, p).await,
             Err(e) => Err(e),
         },
-        "type_text" => params(req.params).and_then(|p| handle_type_text(cx, p)),
-        "key" => params(req.params).and_then(|p| handle_key(cx, p)),
-        "scroll" => params(req.params).and_then(|p| handle_scroll(cx, p)),
-        "focus" => params(req.params).and_then(|p| handle_focus(cx, p)),
+        "type_text" => params(req.params).and_then(|p| handle_type_text(held, cx, p)),
+        "key" => params(req.params).and_then(|p| handle_key(held, cx, p)),
+        "key_down" => params(req.params).and_then(|p| handle_key_down(held, cx, p)),
+        "key_up" => params(req.params).and_then(|p| handle_key_up(held, cx, p)),
+        "scroll" => params(req.params).and_then(|p| handle_scroll(held, cx, p)),
+        "focus" => params(req.params).and_then(|p| handle_focus(held, cx, p)),
         "query" => params(req.params).and_then(|p| handle_query(cx, p)),
         other => Err((ErrorKind::Unsupported, format!("unknown method: {other}"))),
     };
@@ -229,7 +240,24 @@ fn convert_modifiers(modifiers: &[proto::Modifier]) -> Modifiers {
     result
 }
 
-fn handle_click(cx: &mut AsyncApp, p: proto::ClickParams) -> HandlerResult {
+/// A mouse button that went down on the center of an element.
+struct ButtonPress {
+    window: AnyWindowHandle,
+    button: MouseButton,
+    bounds: proto::Bounds,
+    release: MouseUpEvent,
+}
+
+/// Presses a mouse button on the center of an element. With `and_release` it goes up again
+/// in the same update of the window, so nothing can happen in between.
+fn press_button(
+    held: &Held,
+    cx: &mut AsyncApp,
+    p: proto::ClickParams,
+    and_release: bool,
+) -> Result<ButtonPress, (ErrorKind, String)> {
+    let button = convert_button(p.button);
+    held.check_up(cx, &Input::Button(button))?;
     let handle = resolve_window(cx, p.window_id)?;
     let (records, _viewport) = collect_fresh(cx, handle)?;
     let record = find_record(&records, &p.id)
@@ -249,17 +277,24 @@ fn handle_click(cx: &mut AsyncApp, p: proto::ClickParams) -> HandlerResult {
     }
 
     let position = center_of(record.bounds);
-    let button = convert_button(p.button);
     let modifiers = convert_modifiers(&p.modifiers);
     let hitbox = record.hitbox.clone();
+    let pressed_button = held.button(cx);
+    let release = MouseUpEvent {
+        button,
+        position,
+        modifiers,
+        click_count: 1,
+    };
+    let up = and_release.then(|| release.clone());
 
-    let clicked = handle
+    let pressed = handle
         .update(cx, |_, window, cx| {
             // Move first so GPUI's hit test reflects the click position.
             window.dispatch_event(
                 PlatformInput::MouseMove(MouseMoveEvent {
                     position,
-                    pressed_button: None,
+                    pressed_button,
                     modifiers,
                 }),
                 cx,
@@ -291,23 +326,62 @@ fn handle_click(cx: &mut AsyncApp, p: proto::ClickParams) -> HandlerResult {
                 }),
                 cx,
             );
-            window.dispatch_event(
-                PlatformInput::MouseUp(MouseUpEvent {
-                    button,
-                    position,
-                    modifiers,
-                    click_count: 1,
-                }),
-                cx,
-            );
+            if let Some(up) = up {
+                window.dispatch_event(PlatformInput::MouseUp(up), cx);
+            }
             Ok(())
         })
         .map_err(internal)?;
-    clicked?;
+    pressed?;
 
+    Ok(ButtonPress {
+        window: handle,
+        button,
+        bounds: record.bounds,
+        release,
+    })
+}
+
+fn handle_click(held: &Held, cx: &mut AsyncApp, p: proto::ClickParams) -> HandlerResult {
+    let press = press_button(held, cx, p, true)?;
     Ok(json!(proto::ClickResult {
         clicked: true,
-        resolved_bounds: record.bounds,
+        resolved_bounds: press.bounds,
+    }))
+}
+
+fn handle_mouse_down(held: &Held, cx: &mut AsyncApp, p: proto::MouseDownParams) -> HandlerResult {
+    let limit = time_limit(p.max_ms)?;
+    let click = proto::ClickParams {
+        token: p.token,
+        window_id: p.window_id,
+        id: p.id,
+        button: p.button,
+        modifiers: p.modifiers,
+    };
+    let press = press_button(held, cx, click, false)?;
+    held.add(
+        cx,
+        press.window,
+        Input::Button(press.button),
+        PlatformInput::MouseUp(press.release),
+        limit,
+    );
+    Ok(json!(proto::MouseDownResult {
+        pressed: true,
+        resolved_bounds: press.bounds,
+    }))
+}
+
+fn handle_mouse_up(held: &Held, cx: &mut AsyncApp, p: proto::MouseUpParams) -> HandlerResult {
+    release(held, cx, &Input::Button(convert_button(p.button)))
+}
+
+fn release(held: &Held, cx: &mut AsyncApp, input: &Input) -> HandlerResult {
+    let time = held.release(cx, input)?;
+    Ok(json!(proto::ReleaseResult {
+        released: true,
+        held_ms: time.as_millis() as u64,
     }))
 }
 
@@ -413,44 +487,96 @@ fn keystroke_for_char(ch: char) -> String {
     }
 }
 
-fn handle_type_text(cx: &mut AsyncApp, p: proto::TypeTextParams) -> HandlerResult {
+fn handle_type_text(held: &Held, cx: &mut AsyncApp, p: proto::TypeTextParams) -> HandlerResult {
+    let os = cx.update(|cx| cx.platform_info().os);
+    let mut keystrokes = Vec::new();
+    for ch in p.text.chars() {
+        // Mirrors gpui's TestAppContext::simulate_input: parse each character
+        // as a keystroke; dispatch_keystroke simulates IME so key_char is set.
+        match Keystroke::parse_with_os(&keystroke_for_char(ch), os) {
+            Ok(keystroke) => {
+                held.check_up(cx, &Input::Key(keystroke.key.clone()))?;
+                keystrokes.push(keystroke);
+            }
+            Err(_) => {
+                log::debug!("gpui-driver: skipping untypeable character {ch:?}");
+            }
+        }
+    }
     let handle = resolve_window(cx, p.window_id)?;
     handle
         .update(cx, |_, window, cx| {
-            let os = cx.platform_info().os;
-            for ch in p.text.chars() {
-                // Mirrors gpui's TestAppContext::simulate_input: parse each character
-                // as a keystroke; dispatch_keystroke simulates IME so key_char is set.
-                match gpui::Keystroke::parse_with_os(&keystroke_for_char(ch), os) {
-                    Ok(keystroke) => {
-                        window.dispatch_keystroke(keystroke, cx);
-                    }
-                    Err(_) => {
-                        log::debug!("gpui-driver: skipping untypeable character {ch:?}");
-                    }
-                }
+            for keystroke in keystrokes {
+                press_and_release(window, cx, keystroke);
             }
         })
         .map_err(internal)?;
     Ok(json!(proto::TypeTextResult { typed: true }))
 }
 
-fn handle_key(cx: &mut AsyncApp, p: proto::KeyParams) -> HandlerResult {
+/// gpui's `dispatch_keystroke` only sends the key down.
+fn press_and_release(window: &mut Window, cx: &mut gpui::App, keystroke: Keystroke) -> bool {
+    let up = key_up_event(&keystroke);
+    let dispatched = window.dispatch_keystroke(keystroke, cx);
+    window.dispatch_event(up, cx);
+    dispatched
+}
+
+/// The key up that belongs to `dispatch_keystroke`, with the same character.
+fn key_up_event(keystroke: &Keystroke) -> PlatformInput {
+    PlatformInput::KeyUp(KeyUpEvent {
+        keystroke: keystroke.clone().with_simulated_ime(),
+    })
+}
+
+fn parse_combo(cx: &mut AsyncApp, combo: &str) -> Result<Keystroke, (ErrorKind, String)> {
     let os = cx.update(|cx| cx.platform_info().os);
-    let keystroke = gpui::Keystroke::parse_with_os(&p.combo, os).map_err(|_| {
+    Keystroke::parse_with_os(combo, os).map_err(|_| {
         (
             ErrorKind::Internal,
-            format!("invalid keystroke combo: {:?}", p.combo),
+            format!("invalid keystroke combo: {combo:?}"),
         )
-    })?;
+    })
+}
+
+fn handle_key(held: &Held, cx: &mut AsyncApp, p: proto::KeyParams) -> HandlerResult {
+    let keystroke = parse_combo(cx, &p.combo)?;
+    held.check_up(cx, &Input::Key(keystroke.key.clone()))?;
     let handle = resolve_window(cx, p.window_id)?;
     let dispatched = handle
-        .update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx))
+        .update(cx, |_, window, cx| press_and_release(window, cx, keystroke))
         .map_err(internal)?;
     Ok(json!(proto::KeyResult { dispatched }))
 }
 
-fn handle_scroll(cx: &mut AsyncApp, p: proto::ScrollParams) -> HandlerResult {
+fn handle_key_down(held: &Held, cx: &mut AsyncApp, p: proto::KeyDownParams) -> HandlerResult {
+    let limit = time_limit(p.max_ms)?;
+    let keystroke = parse_combo(cx, &p.combo)?;
+    // Platforms report these as changed modifiers and not as a key, so an app that waits for
+    // such a key would see here what it never sees from a keyboard.
+    if keystroke.is_modifier_key() {
+        return Err((
+            ErrorKind::Unsupported,
+            format!("{:?} is only a modifier, it cannot be held", p.combo),
+        ));
+    }
+    let input = Input::Key(keystroke.key.clone());
+    held.check_up(cx, &input)?;
+    let handle = resolve_window(cx, p.window_id)?;
+    let up = key_up_event(&keystroke);
+    let dispatched = handle
+        .update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx))
+        .map_err(internal)?;
+    held.add(cx, handle, input, up, limit);
+    Ok(json!(proto::KeyResult { dispatched }))
+}
+
+fn handle_key_up(held: &Held, cx: &mut AsyncApp, p: proto::KeyUpParams) -> HandlerResult {
+    let keystroke = parse_combo(cx, &p.combo)?;
+    release(held, cx, &Input::Key(keystroke.key))
+}
+
+fn handle_scroll(held: &Held, cx: &mut AsyncApp, p: proto::ScrollParams) -> HandlerResult {
     let handle = resolve_window(cx, p.window_id)?;
     let (records, _) = collect_fresh(cx, handle)?;
     let record = find_record(&records, &p.id)
@@ -462,13 +588,14 @@ fn handle_scroll(cx: &mut AsyncApp, p: proto::ScrollParams) -> HandlerResult {
         })?
         .clone();
     let position = center_of(record.bounds);
+    let pressed_button = held.button(cx);
 
     handle
         .update(cx, |_, window, cx| {
             window.dispatch_event(
                 PlatformInput::MouseMove(MouseMoveEvent {
                     position,
-                    pressed_button: None,
+                    pressed_button,
                     modifiers: Modifiers::default(),
                 }),
                 cx,
@@ -493,7 +620,7 @@ fn handle_scroll(cx: &mut AsyncApp, p: proto::ScrollParams) -> HandlerResult {
 
 /// v0 semantics: focus by synthesizing a left click on the element's center, which is
 /// how a user would focus it. A future version may use focus handles directly.
-fn handle_focus(cx: &mut AsyncApp, p: proto::FocusParams) -> HandlerResult {
+fn handle_focus(held: &Held, cx: &mut AsyncApp, p: proto::FocusParams) -> HandlerResult {
     let click = proto::ClickParams {
         token: p.token,
         window_id: p.window_id,
@@ -501,7 +628,7 @@ fn handle_focus(cx: &mut AsyncApp, p: proto::FocusParams) -> HandlerResult {
         button: proto::MouseButton::Left,
         modifiers: Vec::new(),
     };
-    handle_click(cx, click)?;
+    handle_click(held, cx, click)?;
     Ok(json!(proto::FocusResult { focused: true }))
 }
 

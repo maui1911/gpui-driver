@@ -21,6 +21,7 @@
 mod discovery;
 mod element;
 mod handlers;
+mod held;
 #[cfg(target_os = "windows")]
 mod printwindow;
 mod registry;
