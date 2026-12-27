@@ -126,6 +126,9 @@ pub fn scan_with_liveness(dir: &Path) -> Vec<(Discovered, bool)> {
         .collect()
 }
 
+/// How much later than planned the app ends a [`Client::hold`] by itself.
+pub const HOLD_MARGIN_MS: u64 = 5_000;
+
 pub struct Client {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
@@ -181,14 +184,39 @@ impl Client {
         let response: RpcResponse = serde_json::from_str(&response_line)
             .map_err(|e| CliError::Protocol(format!("malformed response: {e}")))?;
         if let Some(error) = response.error {
-            return Err(CliError::Rpc {
-                kind: error.data.map(|d| d.kind),
-                message: error.message,
-            });
+            let kind = error.data.map(|d| d.kind);
+            let mut message = error.message;
+            if kind == Some(ErrorKind::Unsupported) && message.starts_with("unknown method") {
+                message.push_str(
+                    "; the app was built with an older gpui-driver, rebuild it with a newer one",
+                );
+            }
+            return Err(CliError::Rpc { kind, message });
         }
         response
             .result
             .ok_or_else(|| CliError::Protocol("response had neither result nor error".into()))
+    }
+
+    /// Sends the request `down`, waits `hold_ms`, and sends `up`. Returns the answer to
+    /// `down`, with the `held_ms` that the app measured.
+    ///
+    /// The wait is here and not in the app, so that other clients can look at the app
+    /// meanwhile. If this process dies, the app releases the input [`HOLD_MARGIN_MS`] after
+    /// the planned end.
+    pub fn hold(
+        &mut self,
+        down: (&str, serde_json::Value),
+        up: (&str, serde_json::Value),
+        hold_ms: u64,
+    ) -> Result<serde_json::Value, CliError> {
+        let (method, mut params) = down;
+        params["max_ms"] = serde_json::json!(hold_ms + HOLD_MARGIN_MS);
+        let mut result = self.call(method, params)?;
+        std::thread::sleep(Duration::from_millis(hold_ms));
+        let released = self.call(up.0, up.1)?;
+        result["held_ms"] = released["held_ms"].clone();
+        Ok(result)
     }
 }
 
@@ -263,6 +291,89 @@ mod tests {
             CliError::Rpc { kind, .. } => assert_eq!(kind, Some(ErrorKind::AuthFailed)),
             other => panic!("expected rpc error, got {other:?}"),
         }
+    }
+
+    /// Answers the requests of one connection with `answers`, then closes it. The thread
+    /// returns the requests.
+    fn scripted_app(
+        answers: Vec<Result<serde_json::Value, (ErrorKind, &'static str)>>,
+    ) -> (Client, std::thread::JoinHandle<Vec<RpcRequest>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let mut writer = stream;
+            let mut requests = Vec::new();
+            for answer in answers {
+                let request: RpcRequest =
+                    serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                let response = match answer {
+                    Ok(result) => RpcResponse::success(request.id, result),
+                    Err((kind, message)) => RpcResponse::error(request.id, kind, message),
+                };
+                requests.push(request);
+                writeln!(writer, "{}", serde_json::to_string(&response).unwrap()).unwrap();
+            }
+            requests
+        });
+        let client = Client::connect(&discovery("a", 1, port, "tok")).unwrap();
+        (client, app)
+    }
+
+    #[test]
+    fn hold_presses_waits_and_releases() {
+        let (mut client, app) = scripted_app(vec![
+            Ok(json!({"dispatched": true})),
+            Ok(json!({"released": true, "held_ms": 51})),
+        ]);
+        let start = std::time::Instant::now();
+        let result = client
+            .hold(
+                ("key_down", json!({"combo": "space"})),
+                ("key_up", json!({"combo": "space"})),
+                50,
+            )
+            .unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        assert_eq!(result, json!({"dispatched": true, "held_ms": 51}));
+
+        let requests = app.join().unwrap();
+        assert_eq!(requests[0].method, "key_down");
+        assert_eq!(requests[0].params["max_ms"], 5050);
+        assert_eq!(requests[1].method, "key_up");
+        assert_eq!(requests[1].params["combo"], "space");
+    }
+
+    #[test]
+    fn hold_fails_when_the_app_ends_meanwhile() {
+        let (mut client, _app) = scripted_app(vec![Ok(json!({"dispatched": true}))]);
+        let error = client
+            .hold(("key_down", json!({})), ("key_up", json!({})), 50)
+            .unwrap_err();
+        assert!(matches!(error, CliError::Protocol(_)), "{error}");
+    }
+
+    #[test]
+    fn an_older_app_is_named_as_the_reason() {
+        let (mut client, _app) = scripted_app(vec![Err((
+            ErrorKind::Unsupported,
+            "unknown method: key_down",
+        ))]);
+        let error = client
+            .hold(("key_down", json!({})), ("key_up", json!({})), 50)
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                CliError::Rpc {
+                    kind: Some(ErrorKind::Unsupported),
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        assert!(error.to_string().contains("older gpui-driver"), "{error}");
     }
 
     #[test]

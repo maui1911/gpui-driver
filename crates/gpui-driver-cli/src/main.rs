@@ -14,10 +14,10 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use gpui_driver_protocol::{ErrorKind, TreeResult};
+use gpui_driver_protocol::{DEFAULT_MAX_DOWN_MS, ErrorKind, LONGEST_DOWN_MS, TreeResult};
 use serde_json::json;
 
-use client::CliError;
+use client::{CliError, HOLD_MARGIN_MS};
 
 #[derive(Parser)]
 #[command(
@@ -68,6 +68,28 @@ enum Command {
         /// Modifiers to hold, e.g. --modifier ctrl --modifier shift.
         #[arg(long = "modifier", value_parser = ["ctrl", "alt", "shift", "cmd", "fn"])]
         modifiers: Vec<String>,
+        /// Keep the button down for this many milliseconds.
+        #[arg(long, value_name = "MS", value_parser = hold_range())]
+        hold: Option<u64>,
+    },
+    /// Press a mouse button on an element and leave it down.
+    MouseDown {
+        id: String,
+        #[arg(long, default_value_t = 0)]
+        window: u64,
+        #[arg(long, default_value = "left", value_parser = ["left", "right", "middle"])]
+        button: String,
+        /// Modifiers to hold, e.g. --modifier ctrl --modifier shift.
+        #[arg(long = "modifier", value_parser = ["ctrl", "alt", "shift", "cmd", "fn"])]
+        modifiers: Vec<String>,
+        /// The app releases the button itself after this many milliseconds.
+        #[arg(long, value_name = "MS", default_value_t = DEFAULT_MAX_DOWN_MS, value_parser = max_range())]
+        max: u64,
+    },
+    /// Release a mouse button at the point where it went down.
+    MouseUp {
+        #[arg(long, default_value = "left", value_parser = ["left", "right", "middle"])]
+        button: String,
     },
     /// Capture a screenshot of a window (works while occluded or session-locked).
     Screenshot {
@@ -97,7 +119,21 @@ enum Command {
         combo: String,
         #[arg(long, default_value_t = 0)]
         window: u64,
+        /// Keep the key down for this many milliseconds.
+        #[arg(long, value_name = "MS", value_parser = hold_range())]
+        hold: Option<u64>,
     },
+    /// Press a key and leave it down.
+    KeyDown {
+        combo: String,
+        #[arg(long, default_value_t = 0)]
+        window: u64,
+        /// The app releases the key itself after this many milliseconds.
+        #[arg(long, value_name = "MS", default_value_t = DEFAULT_MAX_DOWN_MS, value_parser = max_range())]
+        max: u64,
+    },
+    /// Release a key that `key-down` left down.
+    KeyUp { combo: String },
     /// Scroll an element by driver id.
     Scroll {
         id: String,
@@ -125,6 +161,14 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         window: u64,
     },
+}
+
+fn max_range() -> clap::builder::RangedU64ValueParser {
+    clap::value_parser!(u64).range(1..=LONGEST_DOWN_MS)
+}
+
+fn hold_range() -> clap::builder::RangedU64ValueParser {
+    clap::value_parser!(u64).range(1..=LONGEST_DOWN_MS - HOLD_MARGIN_MS)
 }
 
 fn main() {
@@ -225,6 +269,7 @@ fn execute(cli: &Cli, json_mode: bool) -> Result<i32, CliError> {
             window,
             button,
             modifiers,
+            ..
         } => (
             "click",
             json!({
@@ -234,6 +279,23 @@ fn execute(cli: &Cli, json_mode: bool) -> Result<i32, CliError> {
                 "modifiers": modifiers,
             }),
         ),
+        Command::MouseDown {
+            id,
+            window,
+            button,
+            modifiers,
+            max,
+        } => (
+            "mouse_down",
+            json!({
+                "window_id": window,
+                "id": id,
+                "button": button,
+                "modifiers": modifiers,
+                "max_ms": max,
+            }),
+        ),
+        Command::MouseUp { button } => ("mouse_up", json!({ "button": button })),
         Command::Screenshot { window, .. } => ("screenshot", json!({ "window_id": window })),
         Command::WaitIdle {
             timeout,
@@ -246,7 +308,14 @@ fn execute(cli: &Cli, json_mode: bool) -> Result<i32, CliError> {
         Command::Type { text, window } => {
             ("type_text", json!({ "window_id": window, "text": text }))
         }
-        Command::Key { combo, window } => ("key", json!({ "window_id": window, "combo": combo })),
+        Command::Key { combo, window, .. } => {
+            ("key", json!({ "window_id": window, "combo": combo }))
+        }
+        Command::KeyDown { combo, window, max } => (
+            "key_down",
+            json!({ "window_id": window, "combo": combo, "max_ms": max }),
+        ),
+        Command::KeyUp { combo } => ("key_up", json!({ "combo": combo })),
         Command::Scroll {
             id,
             delta_x,
@@ -271,7 +340,28 @@ fn execute(cli: &Cli, json_mode: bool) -> Result<i32, CliError> {
         ),
     };
 
-    let result = client.call(method, params)?;
+    // The parameters of a click or key also fit the press that starts a hold.
+    let result = match &cli.command {
+        Command::Click {
+            button,
+            hold: Some(ms),
+            ..
+        } => {
+            let up = ("mouse_up", json!({ "button": button }));
+            let mut result = client.hold(("mouse_down", params), up, *ms)?;
+            result["clicked"] = json!(true);
+            result
+        }
+        Command::Key {
+            combo,
+            hold: Some(ms),
+            ..
+        } => {
+            let up = ("key_up", json!({ "combo": combo }));
+            client.hold(("key_down", params), up, *ms)?
+        }
+        _ => client.call(method, params)?,
+    };
     render(cli, json_mode, result)
 }
 
@@ -327,6 +417,10 @@ fn render(cli: &Cli, json_mode: bool, result: serde_json::Value) -> Result<i32, 
         return Ok(EXIT_OK);
     }
 
+    let held = match result["held_ms"].as_u64() {
+        Some(ms) => format!(", held {ms} ms"),
+        None => String::new(),
+    };
     match &cli.command {
         Command::Tree {
             interactive_only, ..
@@ -365,15 +459,27 @@ fn render(cli: &Cli, json_mode: bool, result: serde_json::Value) -> Result<i32, 
         Command::Click { id, .. } => {
             let b = &result["resolved_bounds"];
             println!(
-                "clicked {id} at center of [{},{} {}x{}]",
+                "clicked {id} at center of [{},{} {}x{}]{held}",
                 b["x"], b["y"], b["w"], b["h"]
             );
         }
+        Command::MouseDown {
+            id, button, max, ..
+        } => {
+            let b = &result["resolved_bounds"];
+            println!(
+                "{button} button down on {id} at center of [{},{} {}x{}], for at most {max} ms",
+                b["x"], b["y"], b["w"], b["h"]
+            );
+        }
+        Command::MouseUp { button } => println!("{button} button up{held}"),
         Command::WaitIdle { .. } => {
             println!("idle after {} ms", result["waited_ms"]);
         }
         Command::Type { text, .. } => println!("typed {text:?}"),
-        Command::Key { combo, .. } => println!("sent {combo}"),
+        Command::Key { combo, .. } => println!("sent {combo}{held}"),
+        Command::KeyDown { combo, max, .. } => println!("{combo} down, for at most {max} ms"),
+        Command::KeyUp { combo } => println!("{combo} up{held}"),
         Command::Scroll { id, .. } => println!("scrolled {id}"),
         Command::Focus { id, .. } => println!("focused {id}"),
         Command::Query { .. } => {
@@ -438,5 +544,26 @@ mod tests {
         Cli::try_parse_from(["gpui-driver", "type", "hello world"]).unwrap();
         Cli::try_parse_from(["gpui-driver", "key", "ctrl-s"]).unwrap();
         Cli::try_parse_from(["gpui-driver", "query", "--text-contains", "Save"]).unwrap();
+        Cli::try_parse_from(["gpui-driver", "key-down", "space", "--max", "5000"]).unwrap();
+        Cli::try_parse_from(["gpui-driver", "key-up", "space"]).unwrap();
+        Cli::try_parse_from(["gpui-driver", "key", "space", "--hold", "800"]).unwrap();
+        Cli::try_parse_from(["gpui-driver", "mouse-down", "talk_button"]).unwrap();
+        Cli::try_parse_from(["gpui-driver", "mouse-up"]).unwrap();
+        Cli::try_parse_from(["gpui-driver", "click", "talk_button", "--hold", "800"]).unwrap();
+    }
+
+    #[test]
+    fn nothing_can_stay_down_forever() {
+        for arguments in [
+            ["key-down", "space", "--max", "0"],
+            ["key-down", "space", "--max", "600001"],
+            ["mouse-down", "talk", "--max", "600001"],
+            // Leaves no room for the app to release by itself.
+            ["key", "space", "--hold", "600000"],
+            ["click", "talk", "--hold", "600000"],
+        ] {
+            let line = std::iter::once("gpui-driver").chain(arguments);
+            assert!(Cli::try_parse_from(line).is_err(), "{arguments:?}");
+        }
     }
 }
