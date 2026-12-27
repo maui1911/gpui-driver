@@ -89,6 +89,7 @@ impl Held {
     }
 
     /// Remembers that `input` went down, and releases it after `limit` if nobody else did.
+    /// Returns the number of this press.
     pub fn add(
         &self,
         cx: &mut AsyncApp,
@@ -96,9 +97,9 @@ impl Held {
         input: Input,
         release: PlatformInput,
         limit: Duration,
-    ) {
-        let number = self.count.get();
-        self.count.set(number + 1);
+    ) -> u64 {
+        let number = self.count.get() + 1;
+        self.count.set(number);
         self.presses.borrow_mut().push(Press {
             number,
             input,
@@ -119,10 +120,26 @@ impl Held {
             }
         })
         .detach();
+        number
     }
 
     /// Releases `input` in the window where it went down. Returns how long it was down.
-    pub fn release(&self, cx: &mut AsyncApp, input: &Input) -> Result<Duration, Failure> {
+    /// With `number`, only that press: the end of a hold must not end a later press.
+    pub fn release(
+        &self,
+        cx: &mut AsyncApp,
+        input: &Input,
+        number: Option<u64>,
+    ) -> Result<Duration, Failure> {
+        let is_later = |press: &Press| {
+            press.input == *input && number.is_some_and(|number| press.number != number)
+        };
+        if self.presses(cx).iter().any(is_later) {
+            return Err((
+                ErrorKind::Internal,
+                format!("{input} was released before, and is now down by another press"),
+            ));
+        }
         let press = self.take(cx, |press| press.input == *input).ok_or_else(|| {
             (
                 ErrorKind::Internal,
@@ -393,6 +410,36 @@ mod tests {
         assert_eq!(bench.seen(), ["space down", "space up", "space down"]);
         bench.wait(1);
         assert_eq!(bench.seen(), ["space up"]);
+    }
+
+    #[test]
+    fn the_end_of_a_hold_does_not_release_a_later_press() {
+        let bench = Bench::new();
+        for (down, up, params) in [
+            ("key_down", "key_up", json!({"combo": "space"})),
+            ("mouse_down", "mouse_up", json!({"id": "talk"})),
+        ] {
+            let press = |number: &Value| {
+                let mut params = params.clone();
+                params["press"] = number.clone();
+                params
+            };
+            let first = bench.ask(down, params.clone())["press"].clone();
+            bench.ask(up, params.clone());
+            let second = bench.ask(down, params.clone())["press"].clone();
+            assert!(first.is_u64() && second.is_u64() && first != second);
+            bench.seen();
+
+            let (kind, message) = bench.refused(up, press(&first));
+            assert_eq!(kind, ErrorKind::Internal);
+            assert!(message.contains("another press"), "{message}");
+            assert!(bench.seen().is_empty(), "{up} reached the app");
+
+            bench.ask(up, press(&second));
+            assert!(!bench.seen().is_empty());
+            let (_, message) = bench.refused(up, press(&second));
+            assert!(message.contains("not down"), "{message}");
+        }
     }
 
     #[test]

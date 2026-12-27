@@ -203,7 +203,8 @@ impl Client {
     ///
     /// The wait is here and not in the app, so that other clients can look at the app
     /// meanwhile. If this process dies, the app releases the input [`HOLD_MARGIN_MS`] after
-    /// the planned end.
+    /// the planned end. Another client can end the hold and press again; then `up` fails and
+    /// leaves that press alone.
     pub fn hold(
         &mut self,
         down: (&str, serde_json::Value),
@@ -214,7 +215,9 @@ impl Client {
         params["max_ms"] = serde_json::json!(hold_ms + HOLD_MARGIN_MS);
         let mut result = self.call(method, params)?;
         std::thread::sleep(Duration::from_millis(hold_ms));
-        let released = self.call(up.0, up.1)?;
+        let (method, mut params) = up;
+        params["press"] = result["press"].clone();
+        let released = self.call(method, params)?;
         result["held_ms"] = released["held_ms"].clone();
         Ok(result)
     }
@@ -343,6 +346,19 @@ mod tests {
         assert_eq!(requests[0].params["max_ms"], 5050);
         assert_eq!(requests[1].method, "key_up");
         assert_eq!(requests[1].params["combo"], "space");
+    }
+
+    #[test]
+    fn hold_releases_only_its_own_press() {
+        let (mut client, app) = scripted_app(vec![
+            Ok(json!({"dispatched": true, "press": 7})),
+            Err((ErrorKind::Internal, "another press")),
+        ]);
+        let error = client
+            .hold(("key_down", json!({})), ("key_up", json!({})), 1)
+            .unwrap_err();
+        assert!(error.to_string().contains("another press"), "{error}");
+        assert_eq!(app.join().unwrap()[1].params["press"], 7);
     }
 
     #[test]

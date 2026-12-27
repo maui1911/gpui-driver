@@ -187,7 +187,8 @@ or errors with `timeout`. The agent calls this between every action and screensh
 - `key_down` `{ "combo": "space", "max_ms": 30000 }` / `key_up` `{ "combo": "space" }`
 - `mouse_down` `{ "id": "...", "button": "left", "modifiers": [], "max_ms": 30000 }` /
   `mouse_up` `{ "button": "left" }`. A press outlives its connection, because every CLI call
-  is one; the app releases it itself after `max_ms`. These are methods of their own and not
+  is one; the app releases it itself after `max_ms`. The answer to a press has its number,
+  `press`. An `up` with that number releases only that press; without it, any. These are methods of their own and not
   a parameter of `click` and `key`, because an older app would ignore such a parameter and
   report a hold that never happened. `--hold` is made of the two in the CLI, so the app
   answers other clients meanwhile.

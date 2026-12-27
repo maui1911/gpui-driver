@@ -173,9 +173,17 @@ left button up, held 1240 ms
   along.
 - `key-up` and `mouse-up` go to the window where the press was. They fail with exit code 5
   if there is nothing to release, for instance because `--max` has passed.
+- The end of a `--hold` only releases its own press. It fails with exit code 5 if another
+  client released that one and pressed again. `key-up` and `mouse-up` release any press.
+- The app answers one request at a time. While `wait-idle` of another client runs, a release
+  waits for it, at most until the time limit of the press.
 - What is down cannot be pressed again, so `key space` fails while `space` is down.
 - `mouse-up` releases at the point where the button went down, also if the element has
   moved since.
+- A right click while the left button is down fires the left click: gpui does not look at
+  which button goes up, also with a real mouse.
+- gpui does not call `on_blur` in a window that is not active. An app that ends a hold there
+  does not do so while it is driven in the background.
 - A real keyboard repeats a key that is held; the driver does not. A modifier by itself,
   such as `key-down ctrl`, is refused with `unsupported`.
 - These commands need an app that was built with a gpui-driver that has them. With an older

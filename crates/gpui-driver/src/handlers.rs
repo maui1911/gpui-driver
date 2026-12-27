@@ -360,7 +360,7 @@ fn handle_mouse_down(held: &Held, cx: &mut AsyncApp, p: proto::MouseDownParams) 
         modifiers: p.modifiers,
     };
     let press = press_button(held, cx, click, false)?;
-    held.add(
+    let number = held.add(
         cx,
         press.window,
         Input::Button(press.button),
@@ -370,15 +370,16 @@ fn handle_mouse_down(held: &Held, cx: &mut AsyncApp, p: proto::MouseDownParams) 
     Ok(json!(proto::MouseDownResult {
         pressed: true,
         resolved_bounds: press.bounds,
+        press: Some(number),
     }))
 }
 
 fn handle_mouse_up(held: &Held, cx: &mut AsyncApp, p: proto::MouseUpParams) -> HandlerResult {
-    release(held, cx, &Input::Button(convert_button(p.button)))
+    release(held, cx, &Input::Button(convert_button(p.button)), p.press)
 }
 
-fn release(held: &Held, cx: &mut AsyncApp, input: &Input) -> HandlerResult {
-    let time = held.release(cx, input)?;
+fn release(held: &Held, cx: &mut AsyncApp, input: &Input, press: Option<u64>) -> HandlerResult {
+    let time = held.release(cx, input, press)?;
     Ok(json!(proto::ReleaseResult {
         released: true,
         held_ms: time.as_millis() as u64,
@@ -567,13 +568,13 @@ fn handle_key_down(held: &Held, cx: &mut AsyncApp, p: proto::KeyDownParams) -> H
     let dispatched = handle
         .update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx))
         .map_err(internal)?;
-    held.add(cx, handle, input, up, limit);
-    Ok(json!(proto::KeyResult { dispatched }))
+    let press = Some(held.add(cx, handle, input, up, limit));
+    Ok(json!(proto::KeyDownResult { dispatched, press }))
 }
 
 fn handle_key_up(held: &Held, cx: &mut AsyncApp, p: proto::KeyUpParams) -> HandlerResult {
     let keystroke = parse_combo(cx, &p.combo)?;
-    release(held, cx, &Input::Key(keystroke.key))
+    release(held, cx, &Input::Key(keystroke.key), p.press)
 }
 
 fn handle_scroll(held: &Held, cx: &mut AsyncApp, p: proto::ScrollParams) -> HandlerResult {
