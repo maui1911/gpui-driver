@@ -184,6 +184,13 @@ or errors with `timeout`. The agent calls this between every action and screensh
 
 - `type_text` `{ "text": "hello" }` — synthetic key/IME events to the focused element
 - `key` `{ "combo": "ctrl-s" }` — parsed like GPUI keystrokes
+- `key_down` `{ "combo": "space", "max_ms": 30000 }` / `key_up` `{ "combo": "space" }`
+- `mouse_down` `{ "id": "...", "button": "left", "modifiers": [], "max_ms": 30000 }` /
+  `mouse_up` `{ "button": "left" }`. A press outlives its connection, because every CLI call
+  is one; the app releases it itself after `max_ms`. These are methods of their own and not
+  a parameter of `click` and `key`, because an older app would ignore such a parameter and
+  report a hold that never happened. `--hold` is made of the two in the CLI, so the app
+  answers other clients meanwhile.
 - `scroll` `{ "id": "...", "delta_y": -120 }`
 - `focus` `{ "id": "..." }`
 - `query` `{ "text_contains": "Save" }` — find elements without dumping the whole tree
@@ -210,6 +217,9 @@ gpui-driver wait-idle --app codescope [--timeout 5000]
 # phase 2:
 gpui-driver type "hello world" --app codescope
 gpui-driver key ctrl-s --app codescope
+gpui-driver key space --hold 800 --app codescope
+gpui-driver mouse-down talk_button --app codescope
+gpui-driver mouse-up --app codescope
 ```
 
 Exit codes: `0` ok · `2` element/window not found · `3` timeout · `4` no app found / stale

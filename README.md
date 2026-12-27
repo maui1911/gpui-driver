@@ -137,12 +137,50 @@ inside the lib. **Agents never deal in raw coordinates.** Clicking an element co
 by a modal fails with `element_not_visible` (exit code 2) through GPUI's real hit-test
 — deliberately, because that's a real UI fact.
 
-Commands: `list · info · windows · tree · query · click · focus · type · key · scroll ·
-wait-idle · screenshot`. All accept `--app <name>` / `--pid <pid>`; `--json` gives raw
-RPC output (automatic when piped). Exit codes: `0` ok · `2` element/window not found ·
-`3` timeout · `4` no app found · `5` protocol/auth error.
+Commands: `list · info · windows · tree · query · click · mouse-down · mouse-up · focus ·
+type · key · key-down · key-up · scroll · wait-idle · screenshot`. All accept
+`--app <name>` / `--pid <pid>`; `--json` gives raw RPC output (automatic when piped).
+Exit codes: `0` ok · `2` element/window not found · `3` timeout · `4` no app found ·
+`5` protocol/auth error.
 
 An agent skill teaching the workflow ships in [`skill/SKILL.md`](skill/SKILL.md).
+
+## Holding a key or a mouse button
+
+`click`, `key` and `type` press and release at once. For push-to-talk and the like, the
+press can last:
+
+```console
+$ gpui-driver key space --hold 800          # down, 800 ms, up
+sent space, held 801 ms
+
+$ gpui-driver mouse-down talk_button        # down, and stays down
+left button down on talk_button at center of [272,72 115x42], for at most 30000 ms
+
+$ gpui-driver query --id-contains talk      # look at the app meanwhile
+$ gpui-driver mouse-up
+left button up, held 1240 ms
+```
+
+`click --hold` and `key-down` / `key-up` work the same way.
+
+- **Nothing stays down forever.** Every CLI call is its own connection, so the app cannot
+  tell a client that is gone from one that will come back. It releases the input itself
+  after `--max` ms (default 30000, at most 600000), and logs a warning. A CLI that is
+  killed during `--hold` leaves the input down for up to 5 s after the planned end.
+- Nothing is pressed outside the app: when the app ends, nothing is left down. A `--hold`
+  that was running fails with exit code 5. A window that closes takes its keys and buttons
+  along.
+- `key-up` and `mouse-up` go to the window where the press was. They fail with exit code 5
+  if there is nothing to release, for instance because `--max` has passed.
+- What is down cannot be pressed again, so `key space` fails while `space` is down.
+- `mouse-up` releases at the point where the button went down, also if the element has
+  moved since.
+- A real keyboard repeats a key that is held; the driver does not. A modifier by itself,
+  such as `key-down ctrl`, is refused with `unsupported`.
+- These commands need an app that was built with a gpui-driver that has them. With an older
+  one they fail with exit code 5 and say so; the other commands keep working in both
+  directions.
 
 ## Workspace layout
 
