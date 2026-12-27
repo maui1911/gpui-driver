@@ -55,6 +55,10 @@ cargo build -p demo-app && ./target/debug/demo-app.exe  # e2e target
 - GPUI caches clean views' paint (`reuse_paint`); `window.refresh()` before a forced
   draw is what guarantees every `DriverNode` re-prepaints.
 - `dispatch_keystroke` simulates IME (`with_simulated_ime`), which is what makes
-  `type_text` reach `key_char`-reading handlers and input handlers.
+  `type_text` reach `key_char`-reading handlers and input handlers. It only sends the key
+  down; `press_and_release` in `handlers.rs` adds the key up.
+- Tests that need a window use gpui's `TestAppContext`, see `Bench` in `held.rs`. The
+  registry is process-wide, so they take turns.
+- `demo-app -- --background` opens the e2e target without taking the focus.
 - Discovery files in `%TEMP%/gpui-driver/<pid>.json`; the CLI deletes entries whose
   port no longer accepts connections.

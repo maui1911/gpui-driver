@@ -11,6 +11,9 @@ gpui.workspace = true
 gpui_platform.workspace = true
 gpui-driver = { workspace = true, optional = true }
 
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
 [features]
 default = ["driver"]
 driver = ["dep:gpui-driver"]

@@ -44,10 +44,14 @@ gpui-driver windows                       windows with ids, titles, bounds
 gpui-driver tree [--interactive-only]     element tree (id, kind, text, bounds)
 gpui-driver query --text-contains "Save"  find elements without the full tree
 gpui-driver query --id-contains save
-gpui-driver click <id> [--button right] [--modifier ctrl]
+gpui-driver click <id> [--button right] [--modifier ctrl] [--hold 800]
+gpui-driver mouse-down <id> [--max 30000] press on an element and leave it down
+gpui-driver mouse-up                      release where it went down
 gpui-driver focus <id>                    focus via synthetic click
 gpui-driver type "hello world"            types into the focused element
-gpui-driver key ctrl-s                    GPUI keystroke syntax (enter, backspace, ...)
+gpui-driver key ctrl-s [--hold 800]       GPUI keystroke syntax (enter, backspace, ...)
+gpui-driver key-down space [--max 30000]  press a key and leave it down
+gpui-driver key-up space
 gpui-driver scroll <id> --delta-y -120
 gpui-driver wait-idle [--timeout 5000] [--quiet 150]
 gpui-driver screenshot -o shot.png
@@ -55,6 +59,16 @@ gpui-driver screenshot -o shot.png
 
 All commands accept `--app <name>` / `--pid <pid>` and `--json` (JSON is automatic when
 stdout is piped — you get machine output for free).
+
+## Holding a key or button (push-to-talk)
+
+- To look at the app *while* something is held: `key-down space` (or `mouse-down <id>`),
+  then `query` / `screenshot`, then `key-up space` (or `mouse-up`). Always release.
+- If only the duration matters, use `key space --hold 800` or `click <id> --hold 800`.
+- The app releases by itself after `--max` ms (default 30000). A `key-up` or `mouse-up`
+  that says "is not down" (exit 5) usually means that you were too late: raise `--max`.
+- While something animates because it is held, `wait-idle` runs into its timeout. Poll
+  `query` instead.
 
 ## Exit codes
 
@@ -64,7 +78,7 @@ stdout is piped — you get machine output for free).
 | 2 | element/window not found, or element occluded | re-fetch the tree; see below |
 | 3 | timeout (`wait-idle`) | something keeps animating; see below |
 | 4 | no instrumented app found | start the app / check the `driver` feature / disambiguate with `--app` |
-| 5 | protocol or auth error | stale discovery state: restart the app; check versions with `info` |
+| 5 | protocol or auth error | read the message; stale discovery state: restart the app; "older gpui-driver": rebuild the app |
 
 ## When things go wrong
 

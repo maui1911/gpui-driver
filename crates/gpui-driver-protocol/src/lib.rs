@@ -369,6 +369,95 @@ pub struct QueryResult {
     pub matches: Vec<TreeNode>,
 }
 
+// ---- key_down / key_up / mouse_down / mouse_up ----
+
+/// `max_ms` when a request leaves it out.
+pub const DEFAULT_MAX_DOWN_MS: u64 = 30_000;
+
+/// The largest `max_ms` the server accepts, so that nothing stays down forever.
+pub const LONGEST_DOWN_MS: u64 = 600_000;
+
+fn default_max_down_ms() -> u64 {
+    DEFAULT_MAX_DOWN_MS
+}
+
+/// Presses a key and leaves it down.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyDownParams {
+    pub token: String,
+    #[serde(default)]
+    pub window_id: u64,
+    /// GPUI-style keystroke, e.g. `space`.
+    pub combo: String,
+    /// The app releases the key itself after this time, also when the client is gone.
+    #[serde(default = "default_max_down_ms")]
+    pub max_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyDownResult {
+    pub dispatched: bool,
+    /// The number of this press, for [`KeyUpParams::press`].
+    #[serde(default)]
+    pub press: Option<u64>,
+}
+
+/// Releases a key in the window where it went down.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyUpParams {
+    pub token: String,
+    /// Only the key counts: `s` also releases `ctrl-s`.
+    pub combo: String,
+    /// Release only this press, and fail when the key is down by a later one. Without it
+    /// any press of the key is released.
+    #[serde(default)]
+    pub press: Option<u64>,
+}
+
+/// Presses a mouse button on an element and leaves it down.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MouseDownParams {
+    pub token: String,
+    #[serde(default)]
+    pub window_id: u64,
+    pub id: String,
+    #[serde(default)]
+    pub button: MouseButton,
+    #[serde(default)]
+    pub modifiers: Vec<Modifier>,
+    /// The app releases the button itself after this time, also when the client is gone.
+    #[serde(default = "default_max_down_ms")]
+    pub max_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MouseDownResult {
+    pub pressed: bool,
+    pub resolved_bounds: Bounds,
+    /// The number of this press, for [`MouseUpParams::press`].
+    #[serde(default)]
+    pub press: Option<u64>,
+}
+
+/// Releases a mouse button at the point where it went down.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MouseUpParams {
+    pub token: String,
+    #[serde(default)]
+    pub button: MouseButton,
+    /// As in [`KeyUpParams::press`].
+    #[serde(default)]
+    pub press: Option<u64>,
+}
+
+/// Answer to `key_up` and `mouse_up`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseResult {
+    pub released: bool,
+    /// How long it was down, measured in the app.
+    pub held_ms: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,5 +669,31 @@ mod tests {
                 .unwrap();
         assert_eq!(p.text_contains.as_deref(), Some("Save"));
         assert!(p.id_contains.is_none());
+    }
+
+    #[test]
+    fn press_and_release_params() {
+        let p: KeyDownParams =
+            serde_json::from_value(json!({"token":"t","combo":"space"})).unwrap();
+        assert_eq!(p.window_id, 0);
+        assert_eq!(p.max_ms, 30_000);
+        let p: MouseDownParams =
+            serde_json::from_value(json!({"token":"t","id":"talk","max_ms":500})).unwrap();
+        assert_eq!(p.button, MouseButton::Left);
+        assert!(p.modifiers.is_empty());
+        assert_eq!(p.max_ms, 500);
+        let p: MouseUpParams = serde_json::from_value(json!({"token":"t"})).unwrap();
+        assert_eq!(p.button, MouseButton::Left);
+        assert_eq!(p.press, None);
+        // The CLI sends null when the answer to the press had no number.
+        let p: KeyUpParams =
+            serde_json::from_value(json!({"token":"t","combo":"space","press":null})).unwrap();
+        assert_eq!(p.press, None);
+        let v = serde_json::to_value(ReleaseResult {
+            released: true,
+            held_ms: 812,
+        })
+        .unwrap();
+        assert_eq!(v, json!({"released": true, "held_ms": 812}));
     }
 }

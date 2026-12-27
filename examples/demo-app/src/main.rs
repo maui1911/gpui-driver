@@ -1,12 +1,14 @@
 //! Demo app for gpui-driver: a counter button, a modal dialog (occlusion test target),
-//! and a minimal text field (synthetic keyboard test target).
+//! a button that works while it is held (with the mouse or with space), and a minimal text
+//! field (synthetic keyboard test target).
 //!
 //! Run with `cargo run -p demo-app` (the `driver` feature is on by default here; real
-//! apps should keep it opt-in and debug-only).
+//! apps should keep it opt-in and debug-only). With `-- --background` the window opens
+//! without taking the focus.
 
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyDownEvent, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, point, prelude::*, px, rgb, size,
+    App, Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, Subscription,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, point, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 
@@ -29,18 +31,35 @@ impl<T> DriverExtStub for T {}
 struct DemoApp {
     count: usize,
     dialog_open: bool,
+    talking: bool,
+    talk_focus: FocusHandle,
+    _activation: Subscription,
     input_text: String,
     input_focus: FocusHandle,
 }
 
 impl DemoApp {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Without the keyboard nobody tells us that the user let go.
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.talk(false, cx);
+            }
+        });
         Self {
             count: 0,
             dialog_open: false,
+            talking: false,
+            talk_focus: cx.focus_handle(),
+            _activation: activation,
             input_text: String::new(),
             input_focus: cx.focus_handle(),
         }
+    }
+
+    fn talk(&mut self, talking: bool, cx: &mut Context<Self>) {
+        self.talking = talking;
+        cx.notify();
     }
 
     fn on_input_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -55,7 +74,13 @@ impl DemoApp {
 }
 
 impl Render for DemoApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The focus moved while the user was talking. gpui calls `on_blur` only in an active
+        // window, and a window that is driven often is not; but it always draws again.
+        if !self.talk_focus.is_focused(window) {
+            self.talking = false;
+        }
+
         let button = |id: &'static str, label: String| {
             div()
                 .id(id)
@@ -67,6 +92,12 @@ impl Render for DemoApp {
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(0x1d4ed8)))
                 .child(label)
+        };
+
+        let talk_label = if self.talking {
+            "Talking"
+        } else {
+            "Hold to talk"
         };
 
         div()
@@ -105,6 +136,35 @@ impl Render for DemoApp {
                             }))
                             .driver_id("open_dialog_button")
                             .driver_text("Open dialog"),
+                    )
+                    .child(
+                        button("talk", talk_label.into())
+                            .track_focus(&self.talk_focus)
+                            .when(self.talking, |el| el.bg(rgb(0x16a34a)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.talk(true, cx)),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.talk(false, cx)),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.talk(false, cx)),
+                            )
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                                if event.keystroke.key == "space" {
+                                    this.talk(true, cx);
+                                }
+                            }))
+                            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                                if event.keystroke.key == "space" {
+                                    this.talk(false, cx);
+                                }
+                            }))
+                            .driver_id("talk_button")
+                            .driver_text(talk_label),
                     ),
             )
             .child(
@@ -166,7 +226,8 @@ impl Render for DemoApp {
 }
 
 fn main() {
-    application().run(|cx: &mut App| {
+    let background = std::env::args().any(|argument| argument == "--background");
+    application().run(move |cx: &mut App| {
         #[cfg(feature = "driver")]
         gpui_driver::init_with_options(
             cx,
@@ -186,14 +247,70 @@ fn main() {
                     title: Some("gpui-driver demo".into()),
                     ..Default::default()
                 }),
+                focus: !background,
                 ..Default::default()
             },
             |window, cx| {
                 window.set_window_title("gpui-driver demo");
-                cx.new(DemoApp::new)
+                cx.new(|cx| DemoApp::new(window, cx))
             },
         )
         .detach_and_log_err(cx);
-        cx.activate(true);
+        if !background {
+            cx.activate(true);
+        }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext};
+
+    /// The demo while space is held on the talk button.
+    fn talking(active: bool) -> (Entity<DemoApp>, VisualTestContext) {
+        let mut cx = TestAppContext::single();
+        let window = cx.add_window(DemoApp::new);
+        let demo = cx.update(|cx| window.entity(cx)).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), &cx);
+        cx.update(|window, cx| {
+            if active {
+                window.activate_window();
+            }
+            let talk = demo.read(cx).talk_focus.clone();
+            window.focus(&talk, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, _| window.is_window_active()), active);
+        cx.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse("space").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        assert!(demo.read_with(&cx, |demo, _| demo.talking));
+        (demo, cx)
+    }
+
+    #[test]
+    fn talking_stops_when_the_button_loses_the_focus() {
+        for active in [true, false] {
+            let (demo, mut cx) = talking(active);
+            cx.update(|window, cx| {
+                let input = demo.read(cx).input_focus.clone();
+                window.focus(&input, cx);
+            });
+            cx.run_until_parked();
+            assert!(
+                !demo.read_with(&cx, |demo, _| demo.talking),
+                "active: {active}"
+            );
+        }
+    }
+
+    #[test]
+    fn talking_stops_when_the_window_loses_the_keyboard() {
+        let (demo, mut cx) = talking(true);
+        cx.deactivate_window();
+        assert!(!demo.read_with(&cx, |demo, _| demo.talking));
+    }
 }
