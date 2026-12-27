@@ -176,6 +176,7 @@ mod tests {
     /// Writes down which input reached the app.
     struct Pad {
         focus: FocusHandle,
+        talk_focus: FocusHandle,
         seen: Vec<String>,
     }
 
@@ -203,6 +204,7 @@ mod tests {
                 .child(
                     div()
                         .id("talk")
+                        .track_focus(&self.talk_focus)
                         .w(px(100.))
                         .h(px(40.))
                         .on_mouse_down(
@@ -320,6 +322,7 @@ mod tests {
             window.focus(&focus, cx);
             Pad {
                 focus,
+                talk_focus: cx.focus_handle(),
                 seen: Vec::new(),
             }
         });
@@ -428,6 +431,16 @@ mod tests {
         assert_eq!(bench.seen(), ["space down", "space up"]);
         bench.ask("type_text", json!({"text": "ab"}));
         assert_eq!(bench.seen(), ["a down", "a up", "b down", "b up"]);
+    }
+
+    /// gpui clicks a focused button when the key goes up.
+    #[test]
+    fn a_key_clicks_the_focused_button() {
+        let bench = Bench::new();
+        bench.ask("focus", json!({"id": "talk"}));
+        bench.seen();
+        bench.ask("key", json!({"combo": "enter"}));
+        assert_eq!(bench.seen(), ["enter down", "click", "enter up"]);
     }
 
     #[test]
